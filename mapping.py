@@ -65,6 +65,51 @@ def build_matrix(data: dict, source: str) -> tuple[np.ndarray, list[str]]:
     return X, files
 
 
+def assign_cluster_colors(embedding_2d: np.ndarray, labels: np.ndarray) -> dict:
+    """
+    Color clusters so that spatially adjacent clusters receive different colors,
+    making boundaries easy to distinguish (a map-coloring approach).
+
+    Adjacency between clusters is derived from a Delaunay triangulation of their
+    centroids. A greedy graph coloring (high-degree nodes first) then assigns a
+    color index to each cluster such that no two neighbors share one. Indices are
+    mapped to evenly spaced, saturated hues for maximum visual separation.
+
+    Returns a dict mapping cluster label -> RGB tuple.
+    """
+    import colorsys
+    from scipy.spatial import Delaunay
+
+    unique = np.unique(labels)
+    centroids = np.array([embedding_2d[labels == u].mean(axis=0) for u in unique])
+    idx_of = {u: i for i, u in enumerate(unique)}
+
+    # Build cluster adjacency from a Delaunay triangulation of the centroids
+    adjacency = {i: set() for i in range(len(unique))}
+    if len(unique) >= 4:
+        for simplex in Delaunay(centroids).simplices:
+            for a in simplex:
+                for b in simplex:
+                    if a != b:
+                        adjacency[a].add(b)
+
+    # Greedy coloring: process the most-connected clusters first
+    order = sorted(range(len(unique)), key=lambda i: len(adjacency[i]), reverse=True)
+    color_idx = {}
+    for node in order:
+        used = {color_idx[nb] for nb in adjacency[node] if nb in color_idx}
+        c = 0
+        while c in used:
+            c += 1
+        color_idx[node] = c
+
+    # Map each color index to an evenly spaced, saturated hue
+    n_colors = max(color_idx.values()) + 1
+    palette = [colorsys.hsv_to_rgb(h / n_colors, 0.75, 0.95) for h in range(n_colors)]
+
+    return {u: palette[color_idx[idx_of[u]]] for u in unique}
+    
+
 def cluster(feature_matrix: np.ndarray, n_neighbors: int, min_cluster_size: int,
             min_samples: int, cluster_selection_method: str,
             cluster_selection_epsilon: float, seed: int
@@ -208,15 +253,32 @@ def main() -> None:
             print("matplotlib not installed; skipping plot. (pip install matplotlib)")
             return
 
-        fig, ax = plt.subplots(figsize=(12, 10))
-        sc = ax.scatter(embedding_2d[:, 0], embedding_2d[:, 1],
-                        c=labels, cmap="tab20", s=6)
-        ax.set_title(f"UMAP + HDBSCAN ({n_clusters} clusters, source={args.source})")
-        ax.set_xlabel("UMAP-1")
-        ax.set_ylabel("UMAP-2")
-        fig.colorbar(sc, ax=ax, label="cluster")
+        bg_color = "#15171c"
+
+        fig, ax = plt.subplots(figsize=(16, 9))
+        fig.patch.set_facecolor(bg_color)
+        ax.set_facecolor(bg_color)
+
+        # Adjacent clusters get distinct colors so boundaries stand out
+        color_map = assign_cluster_colors(embedding_2d, labels)
+        point_colors = [color_map[label] for label in labels]
+
+        ax.scatter(embedding_2d[:, 0], embedding_2d[:, 1],
+                   c=point_colors, s=3, alpha=0.5)
+
+        # Cluster numbers at centroids, in semi-transparent white
+        for label in np.unique(labels):
+            mask = labels == label
+            cx = embedding_2d[mask, 0].mean()
+            cy = embedding_2d[mask, 1].mean()
+            ax.text(cx, cy, str(int(label)),
+                    fontsize=6, weight="bold",
+                    color="white", alpha=0.6,
+                    ha="center", va="center")
+
+        ax.axis("off")
         fig.tight_layout()
-        fig.savefig(args.plot, dpi=150)
+        fig.savefig(args.plot, dpi=400, facecolor=fig.get_facecolor())
         print(f"Saved plot to {args.plot}")
 
 
