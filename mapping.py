@@ -12,6 +12,7 @@ Workflow:
 Run analyze.py first to generate features.json.
 """
 
+import shutil
 import argparse
 import json
 from collections import Counter
@@ -21,6 +22,42 @@ import numpy as np
 import umap
 from sklearn.cluster import HDBSCAN
 from sklearn.preprocessing import StandardScaler
+
+def copy_into_cluster_folders(files: list[str], labels: np.ndarray,
+                              wav_dir: Path, dest_dir: Path,
+                              recursive: bool = False) -> None:
+    """
+    Copy each WAV file into a per-cluster subfolder under dest_dir.
+
+    Folders are named "cluster_000", "cluster_001", ... Source files are located
+    by name inside wav_dir (optionally searched recursively). Files that cannot
+    be found are reported and skipped. Existing copies are overwritten.
+    """
+    # Map filename -> full source path (first match wins)
+    pattern = "**/*" if recursive else "*"
+    source_map: dict[str, Path] = {}
+    for p in wav_dir.glob(pattern):
+        if p.is_file() and p.name not in source_map:
+            source_map[p.name] = p
+
+    dest_dir.mkdir(parents=True, exist_ok=True)
+
+    copied = 0
+    missing = 0
+    for fname, label in zip(files, labels):
+        src = source_map.get(fname)
+        if src is None:
+            print(f"  ⚠️  source not found, skipped: {fname}")
+            missing += 1
+            continue
+        cluster_folder = dest_dir / f"cluster_{int(label):03d}"
+        cluster_folder.mkdir(exist_ok=True)
+        shutil.copy2(src, cluster_folder / fname)
+        copied += 1
+
+    print(f"Copied {copied} files into {dest_dir} "
+          f"({len(set(labels.tolist()))} cluster folders)"
+          + (f", {missing} missing" if missing else ""))
 
 
 def build_matrix(data: dict, source: str) -> tuple[np.ndarray, list[str]]:
@@ -183,6 +220,13 @@ def main() -> None:
     parser.add_argument("--plot", type=Path, default=None,
                         help="Optional path to save a 2D scatter plot (e.g. clusters.png)")
     parser.add_argument("--seed", type=int, default=42, help="Random seed")
+    parser.add_argument("--copy-to", type=Path, default=None,
+                        help="Copy WAV files into per-cluster subfolders here")
+    parser.add_argument("--wav-dir", type=Path, default=None,
+                        help="Folder containing the source WAV files "
+                             "(required with --copy-to)")
+    parser.add_argument("--copy-recursive", action="store_true",
+                        help="Search --wav-dir recursively for source files")
     args = parser.parse_args()
 
     if not args.input.is_file():
@@ -280,6 +324,18 @@ def main() -> None:
         fig.tight_layout()
         fig.savefig(args.plot, dpi=400, facecolor=fig.get_facecolor())
         print(f"Saved plot to {args.plot}")
+        
+    # ── Optional: copy WAVs into per-cluster folders ──────────────────────────
+    if args.copy_to is not None:
+        if args.wav_dir is None:
+            raise SystemExit("--copy-to requires --wav-dir (where the WAV files are).")
+        if not args.wav_dir.is_dir():
+            raise SystemExit(f"--wav-dir not found: {args.wav_dir}")
+        print(f"\nCopying WAV files into per-cluster folders under {args.copy_to}...")
+        copy_into_cluster_folders(
+            files, labels, args.wav_dir, args.copy_to,
+            recursive=args.copy_recursive,
+        )
 
 
 if __name__ == "__main__":
